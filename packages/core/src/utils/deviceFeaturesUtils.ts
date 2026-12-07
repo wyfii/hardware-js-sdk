@@ -11,6 +11,7 @@ import DataManager, {
 import { PROTOBUF_MESSAGE_CONFIG } from '../data-manager/MessagesConfig';
 import { getDeviceType } from './deviceInfoUtils';
 import { getDeviceFirmwareVersion } from './deviceVersionUtils';
+import { resolveDeviceBootloaderMode } from './deviceFeaturesCompat';
 import { existCapability } from './capabilitieUtils';
 import { getProtocolV2WalletSession } from '../protocols/protocol-v2/walletSession';
 
@@ -360,19 +361,27 @@ export const getFirmwareUpdateFieldArray = (
   }
 
   if (deviceType === 'touch') {
-    if (updateType === 'bootloader') {
-      return ['firmware-v8'];
-    }
     const currentVersion = getDeviceFirmwareVersion(features).join('.');
+    if (updateType === 'bootloader') {
+      // Touch only processes /res/bootloader.bin via ResourceUpdate in normal mode from 4.1.0+;
+      // older normal-mode firmware silently saves the file and reports Success without updating.
+      // Bootloader mode writes directly via emmcFileWrite and stays available for recovery.
+      if (
+        resolveDeviceBootloaderMode(features) ||
+        (semver.valid(currentVersion) && semver.gte(currentVersion, '4.1.0'))
+      ) {
+        return ['firmware-v8'];
+      }
+      return [];
+    }
     if (!currentVersion || !semver.valid(currentVersion) || semver.lt(currentVersion, '3.0.0')) {
       return ['firmware-v8', 'firmware-v2', 'firmware'];
     }
     if (semver.gte(currentVersion, '4.0.0')) {
       return ['firmware-v8', 'firmware'];
     }
-    if (semver.gte(currentVersion, '3.4.0')) {
-      return ['firmware-v2', 'firmware'];
-    }
+    // Touch 3.x (< 4.0.0) requires a full resource migration when moving to 4.x, which
+    // firmware-updater-web cannot perform via legacy firmware-v2 binary-only uploads.
     return ['firmware'];
   }
 

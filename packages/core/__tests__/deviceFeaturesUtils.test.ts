@@ -40,37 +40,54 @@ describe('getSupportProtocolV1MessageSchema', () => {
 });
 
 describe('getFirmwareUpdateFieldArray', () => {
-  const createTouchFeatures = (onekeyVersion?: string) =>
+  const createTouchFeatures = (onekeyVersion?: string, extra?: Partial<Features>) =>
     ({
       deviceType: EDeviceType.Touch,
       onekey_version: onekeyVersion,
+      ...extra,
     } as Features);
 
-  test('Touch bootloader update always returns latest firmware-v8 field regardless of MCU version', () => {
-    expect(getFirmwareUpdateFieldArray(createTouchFeatures('3.3.0'), 'bootloader')).toEqual([
-      'firmware-v8',
-    ]);
-    expect(getFirmwareUpdateFieldArray(createTouchFeatures('3.14.0'), 'bootloader')).toEqual([
-      'firmware-v8',
-    ]);
-    expect(getFirmwareUpdateFieldArray(createTouchFeatures('4.0.0'), 'bootloader')).toEqual([
+  test('Touch bootloader update requires bootloader mode or normal-mode firmware >= 4.1.0', () => {
+    expect(getFirmwareUpdateFieldArray(createTouchFeatures('3.3.0'), 'bootloader')).toEqual([]);
+    expect(getFirmwareUpdateFieldArray(createTouchFeatures('3.4.0'), 'bootloader')).toEqual([]);
+    expect(getFirmwareUpdateFieldArray(createTouchFeatures('4.0.0'), 'bootloader')).toEqual([]);
+    expect(getFirmwareUpdateFieldArray(createTouchFeatures(), 'bootloader')).toEqual([]);
+
+    expect(getFirmwareUpdateFieldArray(createTouchFeatures('4.1.0'), 'bootloader')).toEqual([
       'firmware-v8',
     ]);
     expect(getFirmwareUpdateFieldArray(createTouchFeatures('4.12.0'), 'bootloader')).toEqual([
       'firmware-v8',
     ]);
-    expect(getFirmwareUpdateFieldArray(createTouchFeatures(), 'bootloader')).toEqual([
-      'firmware-v8',
-    ]);
+
+    expect(
+      getFirmwareUpdateFieldArray(
+        createTouchFeatures(undefined, { bootloader_mode: true }),
+        'bootloader'
+      )
+    ).toEqual(['firmware-v8']);
+    expect(
+      getFirmwareUpdateFieldArray(
+        createTouchFeatures('3.4.0', { bootloaderMode: true }),
+        'bootloader'
+      )
+    ).toEqual(['firmware-v8']);
+    expect(
+      getFirmwareUpdateFieldArray(
+        createTouchFeatures('4.0.0', { bootloader_mode: true }),
+        'bootloader'
+      )
+    ).toEqual(['firmware-v8']);
   });
 
-  test('Touch firmware update steps 3.4.0..3.x to 4.0.0 (firmware-v2) before 4.x (firmware-v8)', () => {
+  test('Touch firmware update keeps 3.x on legacy firmware field instead of exposing binary-only firmware-v2', () => {
+    expect(getFirmwareUpdateFieldArray(createTouchFeatures('3.3.0'), 'firmware')).toEqual([
+      'firmware',
+    ]);
     expect(getFirmwareUpdateFieldArray(createTouchFeatures('3.4.0'), 'firmware')).toEqual([
-      'firmware-v2',
       'firmware',
     ]);
     expect(getFirmwareUpdateFieldArray(createTouchFeatures('3.14.0'), 'firmware')).toEqual([
-      'firmware-v2',
       'firmware',
     ]);
   });
@@ -86,7 +103,7 @@ describe('getFirmwareUpdateFieldArray', () => {
     ]);
   });
 
-  test('Touch firmware update preserves existing behavior for < 3.0.0 and [3.0.0, 3.4.0)', () => {
+  test('Touch firmware update preserves existing behavior for < 3.0.0 and unknown versions', () => {
     expect(getFirmwareUpdateFieldArray(createTouchFeatures(), 'firmware')).toEqual([
       'firmware-v8',
       'firmware-v2',
@@ -95,9 +112,6 @@ describe('getFirmwareUpdateFieldArray', () => {
     expect(getFirmwareUpdateFieldArray(createTouchFeatures('2.5.0'), 'firmware')).toEqual([
       'firmware-v8',
       'firmware-v2',
-      'firmware',
-    ]);
-    expect(getFirmwareUpdateFieldArray(createTouchFeatures('3.3.0'), 'firmware')).toEqual([
       'firmware',
     ]);
   });

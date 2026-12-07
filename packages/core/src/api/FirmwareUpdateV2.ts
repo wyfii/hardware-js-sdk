@@ -483,7 +483,7 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
     const targetVersion = this.params.version?.join('.');
     const { updateType } = this.params;
 
-    const releaseInfo = getInfo({ features, updateType, firmwareType });
+    const releaseInfo = getInfo({ features, updateType, targetVersion, firmwareType });
     if (!releaseInfo) return;
     const { fullResourceRange } = releaseInfo;
     if (!fullResourceRange) return;

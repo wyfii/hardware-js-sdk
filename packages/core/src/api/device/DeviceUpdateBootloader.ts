@@ -1,4 +1,5 @@
-import { ERRORS, HardwareErrorCode } from '@onekeyfe/hd-shared';
+import semver from 'semver';
+import { EDeviceType, ERRORS, HardwareErrorCode } from '@onekeyfe/hd-shared';
 import { RebootType } from '@onekeyfe/hd-transport';
 
 import { UI_REQUEST } from '../../constants/ui-request';
@@ -17,7 +18,7 @@ import {
   getFirmwareUpdatePreparedRawArtifact,
   validateFirmwareUpdatePreparedPlan,
 } from '../firmware/FirmwareUpdatePreparedPlan';
-import { getDeviceType, getDeviceUUID } from '../../utils';
+import { getDeviceFirmwareVersion, getDeviceType, getDeviceUUID } from '../../utils';
 import { resolveDeviceBootloaderMode } from '../../utils/deviceFeaturesCompat';
 
 import type { DeviceUpdateBootloaderParams } from '../../types/api/deviceUpdateBootloader';
@@ -68,6 +69,22 @@ export default class DeviceUpdateBootloader extends FirmwareUpdateBaseMethod<any
     return true;
   }
 
+  assertTouchNormalModeBootloaderUpdateSupported(device: Device, features?: Features) {
+    if (!features || device.isBootloader()) {
+      return;
+    }
+    if (getDeviceType(features) !== EDeviceType.Touch) {
+      return;
+    }
+    const currentVersion = getDeviceFirmwareVersion(features).join('.');
+    if (!semver.valid(currentVersion) || semver.lt(currentVersion, '4.1.0')) {
+      throw ERRORS.TypedError(
+        HardwareErrorCode.RuntimeError,
+        'Touch firmware 4.1.0 or later is required to update bootloader in normal mode; update firmware first or enter bootloader mode'
+      );
+    }
+  }
+
   async updateTouchBootloader({
     device,
     features,
@@ -94,6 +111,7 @@ export default class DeviceUpdateBootloader extends FirmwareUpdateBaseMethod<any
         return result;
       }
       if (features && !device.isBootloader()) {
+        this.assertTouchNormalModeBootloaderUpdateSupported(device, features);
         await updateBootloaderFromSource(
           this.device.getCommands().typedCall.bind(this.device.getCommands()),
           this.postMessage,
@@ -143,6 +161,7 @@ export default class DeviceUpdateBootloader extends FirmwareUpdateBaseMethod<any
     }
 
     if (features && !device.isBootloader()) {
+      this.assertTouchNormalModeBootloaderUpdateSupported(device, features);
       // Use original updateBootloader logic for normal mode
       await updateBootloader(
         this.device.getCommands().typedCall.bind(this.device.getCommands()),
