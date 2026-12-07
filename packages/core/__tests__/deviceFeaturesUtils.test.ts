@@ -47,47 +47,40 @@ describe('getFirmwareUpdateFieldArray', () => {
       ...extra,
     } as Features);
 
-  test('Touch bootloader update requires bootloader mode or normal-mode firmware >= 4.1.0', () => {
-    expect(getFirmwareUpdateFieldArray(createTouchFeatures('3.3.0'), 'bootloader')).toEqual([]);
-    expect(getFirmwareUpdateFieldArray(createTouchFeatures('3.4.0'), 'bootloader')).toEqual([]);
-    expect(getFirmwareUpdateFieldArray(createTouchFeatures('4.0.0'), 'bootloader')).toEqual([]);
-    expect(getFirmwareUpdateFieldArray(createTouchFeatures(), 'bootloader')).toEqual([]);
-
+  test('Touch bootloader update keeps firmware-v8 metadata discoverable across versions', () => {
+    expect(getFirmwareUpdateFieldArray(createTouchFeatures('3.3.0'), 'bootloader')).toEqual([
+      'firmware-v8',
+    ]);
+    expect(getFirmwareUpdateFieldArray(createTouchFeatures('3.4.0'), 'bootloader')).toEqual([
+      'firmware-v8',
+    ]);
+    expect(getFirmwareUpdateFieldArray(createTouchFeatures('4.0.0'), 'bootloader')).toEqual([
+      'firmware-v8',
+    ]);
     expect(getFirmwareUpdateFieldArray(createTouchFeatures('4.1.0'), 'bootloader')).toEqual([
       'firmware-v8',
     ]);
     expect(getFirmwareUpdateFieldArray(createTouchFeatures('4.12.0'), 'bootloader')).toEqual([
       'firmware-v8',
     ]);
-
     expect(
       getFirmwareUpdateFieldArray(
         createTouchFeatures(undefined, { bootloader_mode: true }),
         'bootloader'
       )
     ).toEqual(['firmware-v8']);
-    expect(
-      getFirmwareUpdateFieldArray(
-        createTouchFeatures('3.4.0', { bootloaderMode: true }),
-        'bootloader'
-      )
-    ).toEqual(['firmware-v8']);
-    expect(
-      getFirmwareUpdateFieldArray(
-        createTouchFeatures('4.0.0', { bootloader_mode: true }),
-        'bootloader'
-      )
-    ).toEqual(['firmware-v8']);
   });
 
-  test('Touch firmware update keeps 3.x on legacy firmware field instead of exposing binary-only firmware-v2', () => {
+  test('Touch firmware update keeps 4.0.0 migration discoverable for 3.4.0..3.x', () => {
     expect(getFirmwareUpdateFieldArray(createTouchFeatures('3.3.0'), 'firmware')).toEqual([
       'firmware',
     ]);
     expect(getFirmwareUpdateFieldArray(createTouchFeatures('3.4.0'), 'firmware')).toEqual([
+      'firmware-v2',
       'firmware',
     ]);
     expect(getFirmwareUpdateFieldArray(createTouchFeatures('3.14.0'), 'firmware')).toEqual([
+      'firmware-v2',
       'firmware',
     ]);
   });

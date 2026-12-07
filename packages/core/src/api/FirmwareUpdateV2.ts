@@ -143,6 +143,48 @@ const toArrayBuffer = (binary: FirmwareBinary): ArrayBuffer => {
   return new Uint8Array(binary.buffer, binary.byteOffset, binary.byteLength).slice().buffer;
 };
 
+const OKTV_MAGIC = [0x4f, 0x4b, 0x54, 0x56]; // 'OKTV'
+const OKTF_MAGIC = [0x4f, 0x4b, 0x54, 0x46]; // 'OKTF'
+
+const hasMagicAt = (bytes: Uint8Array, offset: number, magic: readonly number[]) =>
+  offset >= 0 &&
+  offset + magic.length <= bytes.byteLength &&
+  magic.every((byte, idx) => bytes[offset + idx] === byte);
+
+/**
+ * Extract the OneKey Touch firmware semver (major.minor.patch) from a signed
+ * Touch firmware binary (`OKTV` vendor header followed by `OKTF` image header,
+ * or a raw `OKTF` image header).
+ */
+export const extractTouchFirmwareVersionFromBinary = (binary: unknown): string | undefined => {
+  const normalized = normalizeFirmwareBinary(binary);
+  if (!normalized || normalized.byteLength < 28) {
+    return undefined;
+  }
+
+  const bytes = new Uint8Array(toArrayBuffer(normalized));
+  let firmwareHeaderOffset = -1;
+  if (hasMagicAt(bytes, 0, OKTV_MAGIC)) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const vendorHeaderLen = view.getUint32(4, true);
+    if (vendorHeaderLen >= 8 && hasMagicAt(bytes, vendorHeaderLen, OKTF_MAGIC)) {
+      firmwareHeaderOffset = vendorHeaderLen;
+    }
+  } else if (hasMagicAt(bytes, 0, OKTF_MAGIC)) {
+    firmwareHeaderOffset = 0;
+  }
+
+  if (firmwareHeaderOffset < 0 || firmwareHeaderOffset + 28 > bytes.byteLength) {
+    return undefined;
+  }
+
+  const major = bytes[firmwareHeaderOffset + 24];
+  const minor = bytes[firmwareHeaderOffset + 25];
+  const patch = bytes[firmwareHeaderOffset + 26];
+  const version = `${major}.${minor}.${patch}`;
+  return semver.valid(version) ? version : undefined;
+};
+
 export default class FirmwareUpdateV2 extends BaseMethod<Params> {
   checkPromise: Deferred<any> | null = null;
 
@@ -480,7 +522,17 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
     if (!features) return;
     const deviceType = this.device.getCurrentDeviceType();
     const currentVersion = this.device.getCurrentFirmwareVersionString() ?? '0.0.0';
-    const targetVersion = this.params.version?.join('.');
+    // In bootloader mode with unknown/absent firmware (e.g. bootloader < 2.5.2 or interrupted
+    // update with firmware_present: false), preserve web bootloader recovery instead of treating
+    // the fallback '0.0.0' as a known legacy < 3.5.0 firmware migration.
+    if (
+      this.device.isBootloader() &&
+      (!semver.valid(currentVersion) || semver.eq(currentVersion, '0.0.0'))
+    ) {
+      return;
+    }
+    const targetVersion =
+      this.params.version?.join('.') ?? extractTouchFirmwareVersionFromBinary(this.params.binary);
     const { updateType } = this.params;
 
     const releaseInfo = getInfo({ features, updateType, targetVersion, firmwareType });
@@ -674,10 +726,13 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
           this.postTipMessage('DownloadLatestUiResourceSuccess');
         } else if (this.isSupportResourceUpdate(params.updateType)) {
           this.postTipMessage('CheckLatestUiResource');
+          const targetVersion =
+            params.version?.join('.') ?? extractTouchFirmwareVersionFromBinary(params.binary);
           const resourceUrl = DataManager.getSysResourcesLatestRelease({
             features,
             forcedUpdateRes: params.forcedUpdateRes,
             firmwareType,
+            targetVersion,
           });
           if (resourceUrl) {
             this.postTipMessage('DownloadLatestUiResource');

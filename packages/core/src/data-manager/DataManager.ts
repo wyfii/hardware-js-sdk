@@ -159,10 +159,12 @@ export default class DataManager {
     features,
     forcedUpdateRes,
     firmwareType,
+    targetVersion,
   }: {
     features: Features;
     forcedUpdateRes?: boolean;
     firmwareType: EFirmwareType;
+    targetVersion?: string;
   }) => {
     const deviceType = getDeviceType(features);
     const deviceFirmwareVersion = getDeviceFirmwareVersion(features);
@@ -172,15 +174,20 @@ export default class DataManager {
     const firmwareUpdateField = getFirmwareUpdateField({
       features,
       updateType: 'firmware',
+      targetVersion,
       firmwareType,
     }) as IFirmwareField;
     const targetDeviceConfigList = this.deviceMap[deviceType]?.[firmwareUpdateField] ?? [];
     const currentVersion = deviceFirmwareVersion.join('.');
-    const targetDeviceConfig = targetDeviceConfigList.filter(item =>
-      forcedUpdateRes
+    const targetDeviceConfig = targetDeviceConfigList.filter(item => {
+      const itemVersion = item.version.join('.');
+      if (targetVersion && semver.valid(targetVersion) && semver.gt(itemVersion, targetVersion)) {
+        return false;
+      }
+      return forcedUpdateRes
         ? !!item.resource
-        : semver.gt(item.version.join('.'), currentVersion) && !!item.resource
-    );
+        : semver.gt(itemVersion, currentVersion) && !!item.resource;
+    });
 
     return findLatestRelease(targetDeviceConfig)?.resource;
   };
