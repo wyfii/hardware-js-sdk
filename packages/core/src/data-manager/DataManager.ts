@@ -185,6 +185,19 @@ export default class DataManager {
         if (hasValidTargetVersion && targetVersion && semver.gt(itemVersion, targetVersion)) {
           return false;
         }
+        // Incremental UI resource archives (e.g. 4.0.0 -> 4.12.0) are incompatible with
+        // legacy firmware below fullResourceRange[0] (e.g. 3.4.0 < 3.5.0); never apply
+        // them during a cross-migration install.
+        if (item.fullResourceRange) {
+          const [minVersion, limitVersion] = item.fullResourceRange;
+          if (
+            semver.valid(currentVersion) &&
+            semver.lt(currentVersion, minVersion) &&
+            semver.gte(itemVersion, limitVersion)
+          ) {
+            return false;
+          }
+        }
         return forcedUpdateRes
           ? !!item.resource
           : semver.gt(itemVersion, currentVersion) && !!item.resource;

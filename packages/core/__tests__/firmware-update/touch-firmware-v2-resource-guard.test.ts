@@ -184,6 +184,15 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
       })
     ).toBeUndefined();
 
+    // Must not pull the 4.0.0 -> 4.12.0 incremental diff archive onto a 3.4.0 device.
+    expect(
+      DataManager.getSysResourcesLatestRelease({
+        features,
+        firmwareType: EFirmwareType.Universal,
+        targetVersion: '4.12.0',
+      })
+    ).toBeUndefined();
+
     // Must not pull 4.12.0 diff archive when reinstalling 3.4.0.
     expect(
       DataManager.getSysResourcesLatestRelease({
@@ -192,6 +201,22 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
         targetVersion: '3.4.0',
       })
     ).toBeUndefined();
+  });
+
+  test('does not block bootloader updates via firmwareUpdateV2(isUpdateBootloader: true) on Touch 3.4.0', () => {
+    const features = {
+      deviceType: EDeviceType.Touch,
+      onekey_version: '3.4.0',
+    } as Features;
+
+    const bootloaderViaV2Method = createMethod({
+      features,
+      currentVersion: '3.4.0',
+      payload: { platform: 'web', isUpdateBootloader: true },
+    });
+    expect(() =>
+      bootloaderViaV2Method.checkVersionForCopyTouchResource(features, EFirmwareType.Universal)
+    ).not.toThrow();
   });
 
   test('allows erased bootloader recovery (firmware_present: false) but blocks unreadable present firmware on web', () => {

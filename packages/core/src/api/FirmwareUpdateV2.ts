@@ -521,7 +521,11 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
   checkVersionForCopyTouchResource(features: Features | undefined, firmwareType: EFirmwareType) {
     if (!features) return;
     const deviceType = this.device.getCurrentDeviceType();
-    if (deviceType !== EDeviceType.Touch || this.params.updateType !== 'firmware') {
+    if (
+      deviceType !== EDeviceType.Touch ||
+      this.params.updateType !== 'firmware' ||
+      this.params.isUpdateBootloader
+    ) {
       return;
     }
 
