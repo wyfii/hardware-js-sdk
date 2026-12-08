@@ -187,6 +187,38 @@ export const extractTouchFirmwareVersionFromBinary = (binary: unknown): string |
   return semver.valid(version) ? version : undefined;
 };
 
+/**
+ * Extract the OneKey Touch firmware semver from a verified FirmwareByteSource
+ * by reading only the vendor/firmware headers.
+ */
+export const extractTouchFirmwareVersionFromSource = async (
+  source: FirmwareByteSource
+): Promise<string | undefined> => {
+  if (source.size < 28) {
+    return undefined;
+  }
+  const initialLength = Math.min(source.size, 64);
+  const initialChunk = await source.readAt(0, initialLength);
+  const initialBytes = new Uint8Array(initialChunk);
+  if (hasMagicAt(initialBytes, 0, OKTV_MAGIC)) {
+    const view = new DataView(
+      initialBytes.buffer,
+      initialBytes.byteOffset,
+      initialBytes.byteLength
+    );
+    const vendorHeaderLen = view.getUint32(4, true);
+    if (vendorHeaderLen < 8 || vendorHeaderLen + 28 > source.size) {
+      return undefined;
+    }
+    const firmwareHeaderChunk = await source.readAt(vendorHeaderLen, 28);
+    return extractTouchFirmwareVersionFromBinary(firmwareHeaderChunk);
+  }
+  if (hasMagicAt(initialBytes, 0, OKTF_MAGIC)) {
+    return extractTouchFirmwareVersionFromBinary(initialChunk);
+  }
+  return undefined;
+};
+
 export default class FirmwareUpdateV2 extends BaseMethod<Params> {
   checkPromise: Deferred<any> | null = null;
 
@@ -572,7 +604,11 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
    * Check the version number of Touch to determine if it
    * needs full-resource migration before writing firmware.
    */
-  checkVersionForCopyTouchResource(features: Features | undefined, firmwareType: EFirmwareType) {
+  checkVersionForCopyTouchResource(
+    features: Features | undefined,
+    firmwareType: EFirmwareType,
+    preparedImageVersion?: string
+  ) {
     if (!features) return;
     const deviceType = this.device.getCurrentDeviceType();
     if (
@@ -584,6 +620,8 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
     }
 
     const currentVersion = this.device.getCurrentFirmwareVersionString() ?? '0.0.0';
+    const currentVersionUnknown =
+      !semver.valid(currentVersion) || semver.eq(currentVersion, '0.0.0');
     const explicitTargetVersion =
       this.params.version && this.params.version.length > 0
         ? this.params.version.join('.')
@@ -592,13 +630,35 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
       this.params.binary !== undefined
         ? extractTouchFirmwareVersionFromBinary(this.params.binary)
         : undefined;
-    const requestedTargetVersion = explicitTargetVersion ?? binaryTargetVersion;
+    const preparedPlanTargetVersion = this.params.preparedPlan?.artifacts?.find(
+      artifact => artifact.target === 'firmware'
+    )?.targetVersion;
+    const requestedTargetVersion =
+      preparedImageVersion ??
+      explicitTargetVersion ??
+      binaryTargetVersion ??
+      preparedPlanTargetVersion;
 
     const releaseInfo = this.resolveTouchReleaseInfoForMigration(
       features,
       firmwareType,
       requestedTargetVersion
     );
+    const isExactReleaseMatch = Boolean(
+      releaseInfo &&
+        requestedTargetVersion &&
+        Array.isArray(releaseInfo.version) &&
+        semver.valid(releaseInfo.version.join('.')) &&
+        semver.eq(releaseInfo.version.join('.'), requestedTargetVersion)
+    );
+    if (
+      preparedImageVersion &&
+      !isExactReleaseMatch &&
+      (currentVersionUnknown || semver.lt(currentVersion, '4.0.0')) &&
+      semver.gte(preparedImageVersion, '4.0.0')
+    ) {
+      throw ERRORS.TypedError(HardwareErrorCode.UseDesktopToUpdateFirmware);
+    }
     if (!releaseInfo) return;
 
     const { fullResourceRange } = releaseInfo;
@@ -626,8 +686,6 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
       );
     }
 
-    const currentVersionUnknown =
-      !semver.valid(currentVersion) || semver.eq(currentVersion, '0.0.0');
     const requiresFullResourceMigration =
       (currentVersionUnknown || semver.lt(currentVersion, minVersion)) &&
       semver.gte(targetVersion, limitVersion);
@@ -875,6 +933,22 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
         return { message: 'Bootloader updated' };
       }
 
+      let verifiedPreparedTouchImage = false;
+      const verifyPreparedTouchFirmwareMigration = async (source: FirmwareByteSource) => {
+        if (
+          verifiedPreparedTouchImage ||
+          deviceType !== EDeviceType.Touch ||
+          params.updateType !== 'firmware' ||
+          params.isUpdateBootloader ||
+          (!params.preparedPlan && !params.artifact)
+        ) {
+          return;
+        }
+        verifiedPreparedTouchImage = true;
+        const preparedImageVersion = await extractTouchFirmwareVersionFromSource(source);
+        this.checkVersionForCopyTouchResource(features, firmwareType, preparedImageVersion);
+      };
+
       const preparedResourceRequested =
         !params.isUpdateBootloader &&
         params.updateType === 'firmware' &&
@@ -895,7 +969,8 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
         }
 
         // All network-backed input must be ready before the first device mutation.
-        await acquireFirmwareSource();
+        const initialSource = await acquireFirmwareSource();
+        await verifyPreparedTouchFirmwareMigration(initialSource);
 
         // PreparedPlan 资源只依赖获批 ZIP；live release 仅保留给非 prepared 旧流程。
         if (preparedResourceRequested) {
@@ -988,6 +1063,7 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
 
       // Devices already in bootloader mode still acquire through the same helper.
       const source = await acquireFirmwareSource();
+      await verifyPreparedTouchFirmwareMigration(source);
 
       // check if the device commands has been disposed
       this.device?.commands?.checkDisposed();

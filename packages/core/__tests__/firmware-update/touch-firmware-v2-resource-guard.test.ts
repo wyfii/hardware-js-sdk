@@ -1,10 +1,16 @@
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex } from '@noble/hashes/utils';
 import { EDeviceType, EFirmwareType, HardwareErrorCode } from '@onekeyfe/hd-shared';
 
 import FirmwareUpdateV2, {
   extractTouchFirmwareVersionFromBinary,
+  extractTouchFirmwareVersionFromSource,
 } from '../../src/api/FirmwareUpdateV2';
 import DeviceUpdateBootloader from '../../src/api/device/DeviceUpdateBootloader';
+import { openFirmwareByteSource } from '../../src/api/firmware/FirmwareArtifactSource';
+import { registerFirmwareUpdateHostBinding } from '../../src/api/firmware/FirmwareHostBinding';
 import { buildFirmwareUpdatePlan } from '../../src/api/firmware/FirmwareUpdatePlan';
+import { prepareFirmwareUpdatePlan } from '../../src/api/firmware/FirmwareUpdatePreparedPlan';
 import * as getBinaryModule from '../../src/api/firmware/getBinary';
 import * as uploadFirmwareModule from '../../src/api/firmware/uploadFirmware';
 import { DataManager } from '../../src/data-manager';
@@ -596,6 +602,131 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
       ).toBe('https://example.com/res-4.8.0-4.14.0.zip');
     } finally {
       DataManager.deviceMap.pro = originalProMap;
+    }
+  });
+
+  test('checks prepared Touch firmware image version before first device write even if release metadata refreshed', async () => {
+    const signed412Binary = buildTouchSignedBinary(4, 12, 0);
+    const source = await openFirmwareByteSource({ binary: signed412Binary });
+    if (!source) {
+      throw new Error('expected firmware byte source');
+    }
+    await expect(extractTouchFirmwareVersionFromSource(source)).resolves.toBe('4.12.0');
+    await source.close();
+
+    const firmwareBytes = new Uint8Array(signed412Binary);
+    const firmwareSha256 = bytesToHex(sha256(firmwareBytes));
+    const touch340 = {
+      deviceType: EDeviceType.Touch,
+      onekey_version: '3.4.0',
+      device_id: 'TOUCH-ID-REFRESH',
+      onekey_serial_no: 'T987654321',
+    } as Features;
+
+    // Build a desktop prepared plan where fullResource was omitted so the planner
+    // retained the signed 4.12.0 firmware while omitting the resource target.
+    const plan = buildFirmwareUpdatePlan({
+      features: touch340,
+      firmwareType: EFirmwareType.Universal,
+      platform: 'desktop',
+      firmware: {
+        status: 'outdated',
+        release: {
+          url: 'https://example.com/touch-4.12.0.bin',
+          expectedSize: firmwareBytes.byteLength,
+          fingerprint: firmwareSha256,
+          version: [4, 12, 0],
+          resource: 'https://example.com/res-4.0.0-4.12.0.zip',
+          fullResourceRange: ['3.5.0', '4.0.0'],
+        },
+      },
+      ble: { status: 'valid' },
+    });
+    expect(plan.targetsToUpdate).toEqual(['firmware']);
+
+    const preparedPlan = prepareFirmwareUpdatePlan({
+      plan,
+      leaseRef: 'lease-touch-refresh-test',
+      artifacts: [
+        {
+          artifactId: 'firmware',
+          artifact: {
+            artifactRef: 'ref-touch-4.12.0',
+            size: firmwareBytes.byteLength,
+            sha256: firmwareSha256,
+          },
+        },
+      ],
+    });
+
+    const hostBindingGeneration = registerFirmwareUpdateHostBinding({
+      preparedPlanDigest: preparedPlan.preparedPlanDigest,
+      artifactReader: {
+        open: () => Promise.resolve({ readerId: 'r1', size: firmwareBytes.byteLength }),
+        read: ({ offset, length }) => {
+          const slice = firmwareBytes.slice(offset, offset + length);
+          return Promise.resolve({
+            data: slice.buffer,
+            bytesRead: slice.byteLength,
+            eof: offset + slice.byteLength >= firmwareBytes.byteLength,
+          });
+        },
+        close: () => Promise.resolve(),
+      },
+    });
+
+    // Simulate DataManager refreshing to a default release without fullResourceRange.
+    DataManager.deviceMap.touch = {
+      firmware: [
+        {
+          required: false,
+          version: [3, 4, 0],
+          url: 'https://example.com/touch-3.4.0.bin',
+          resource: '',
+          fingerprint: '',
+          changelog: { 'zh-CN': '', 'en-US': '' },
+        },
+      ],
+      ble: [],
+    } as any;
+
+    const typedCall = jest.fn();
+    const uploadSpy = jest.spyOn(uploadFirmwareModule, 'uploadFirmwareFromSource');
+    try {
+      const method = new FirmwareUpdateV2({
+        id: 1,
+        payload: {
+          method: 'firmwareUpdateV2',
+          platform: 'desktop',
+          updateType: 'firmware',
+          preparedPlan,
+          hostBindingGeneration,
+        },
+      });
+      method.init();
+      (method as any).device = {
+        features: touch340,
+        commands: { typedCall, checkDisposed: jest.fn(), disposed: false },
+        getCommands: () => ({ typedCall, checkDisposed: jest.fn(), disposed: false }),
+        isBootloader: () => false,
+        isProtocolV2: () => false,
+        getCurrentDeviceType: () => EDeviceType.Touch,
+        getCurrentFirmwareType: () => EFirmwareType.Universal,
+        getCurrentFirmwareVersionString: () => '3.4.0',
+        getCurrentBootloaderVersionString: () => '2.5.0',
+        getCurrentSerialNo: () => 'T987654321',
+        acquire: jest.fn(),
+        toMessageObject: jest.fn(() => ({})),
+      };
+      (method as any).postMessage = jest.fn();
+
+      await expect(method.run()).rejects.toMatchObject({
+        errorCode: HardwareErrorCode.UseDesktopToUpdateFirmware,
+      });
+      expect(typedCall).not.toHaveBeenCalled();
+      expect(uploadSpy).not.toHaveBeenCalled();
+    } finally {
+      uploadSpy.mockRestore();
     }
   });
 });
