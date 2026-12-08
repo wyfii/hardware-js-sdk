@@ -177,19 +177,50 @@ export default class DataManager {
       targetVersion,
       firmwareType,
     }) as IFirmwareField;
-    const targetDeviceConfigList = this.deviceMap[deviceType]?.[firmwareUpdateField] ?? [];
     const currentVersion = deviceFirmwareVersion.join('.');
-    const targetDeviceConfig = targetDeviceConfigList.filter(item => {
-      const itemVersion = item.version.join('.');
-      if (targetVersion && semver.valid(targetVersion) && semver.gt(itemVersion, targetVersion)) {
-        return false;
-      }
-      return forcedUpdateRes
-        ? !!item.resource
-        : semver.gt(itemVersion, currentVersion) && !!item.resource;
-    });
+    const hasValidTargetVersion = Boolean(targetVersion && semver.valid(targetVersion));
+    const filterMatchingReleases = (list: IFirmwareReleaseInfo[] = []) =>
+      list.filter(item => {
+        const itemVersion = item.version.join('.');
+        if (hasValidTargetVersion && targetVersion && semver.gt(itemVersion, targetVersion)) {
+          return false;
+        }
+        return forcedUpdateRes
+          ? !!item.resource
+          : semver.gt(itemVersion, currentVersion) && !!item.resource;
+      });
 
-    return findLatestRelease(targetDeviceConfig)?.resource;
+    const primaryList = this.deviceMap[deviceType]?.[firmwareUpdateField] ?? [];
+    const primaryMatch = findLatestRelease(filterMatchingReleases(primaryList));
+    if (primaryMatch?.resource) {
+      return primaryMatch.resource;
+    }
+
+    // When targeting an older release (e.g. Touch 4.11.0 in firmware-v6 while firmware-v8
+    // holds 4.12.0), search sibling firmware fields of the same firmwareType for an exact
+    // version match so we never overwrite a manually migrated release with an older archive.
+    if (hasValidTargetVersion && targetVersion) {
+      const deviceConfig = this.deviceMap[deviceType];
+      if (deviceConfig) {
+        const isBtcOnlyField = firmwareUpdateField.startsWith('firmware-btc');
+        const siblingCandidates = Object.entries(deviceConfig)
+          .filter(
+            ([field, list]) =>
+              field !== firmwareUpdateField &&
+              field.startsWith('firmware') &&
+              field.startsWith('firmware-btc') === isBtcOnlyField &&
+              Array.isArray(list)
+          )
+          .flatMap(([, list]) =>
+            filterMatchingReleases(list as IFirmwareReleaseInfo[]).filter(item =>
+              semver.eq(item.version.join('.'), targetVersion)
+            )
+          );
+        return findLatestRelease(siblingCandidates)?.resource;
+      }
+    }
+
+    return undefined;
   };
 
   /**

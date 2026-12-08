@@ -521,34 +521,52 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
   checkVersionForCopyTouchResource(features: Features | undefined, firmwareType: EFirmwareType) {
     if (!features) return;
     const deviceType = this.device.getCurrentDeviceType();
-    const currentVersion = this.device.getCurrentFirmwareVersionString() ?? '0.0.0';
-    // In bootloader mode with unknown/absent firmware (e.g. bootloader < 2.5.2 or interrupted
-    // update with firmware_present: false), preserve web bootloader recovery instead of treating
-    // the fallback '0.0.0' as a known legacy < 3.5.0 firmware migration.
-    if (
-      this.device.isBootloader() &&
-      (!semver.valid(currentVersion) || semver.eq(currentVersion, '0.0.0'))
-    ) {
+    if (deviceType !== EDeviceType.Touch || this.params.updateType !== 'firmware') {
       return;
     }
-    const targetVersion =
-      this.params.version?.join('.') ?? extractTouchFirmwareVersionFromBinary(this.params.binary);
-    const { updateType } = this.params;
 
-    const releaseInfo = getInfo({ features, updateType, targetVersion, firmwareType });
+    const currentVersion = this.device.getCurrentFirmwareVersionString() ?? '0.0.0';
+    const isErasedBootloaderDevice =
+      this.device.isBootloader() &&
+      (features.firmware_present === false || features.firmwarePresent === false);
+    // Allow bootloader recovery when firmware is explicitly erased (e.g. interrupted 4.x update).
+    // Do NOT skip when firmware is still present in bootloader mode with an unreadable version,
+    // because legacy 3.x resources may still be on the device.
+    if (isErasedBootloaderDevice) {
+      return;
+    }
+
+    // Preserve local-file binary-only web installs (official Touch 3.4.0 -> 4.10.0 guide after
+    // manual Board Mode full-resource migration), while still enforcing fullResourceRange for
+    // explicit params.version and default-release calls (neither version nor binary supplied).
+    const explicitTargetVersion = this.params.version?.join('.');
+    const isBinaryOnlyUpload = !explicitTargetVersion && this.params.binary !== undefined;
+    if (isBinaryOnlyUpload) {
+      return;
+    }
+
+    const releaseInfo = getInfo({
+      features,
+      updateType: this.params.updateType,
+      targetVersion: explicitTargetVersion,
+      firmwareType,
+    });
     if (!releaseInfo) return;
     const { fullResourceRange } = releaseInfo;
     if (!fullResourceRange) return;
 
+    const targetVersion = explicitTargetVersion ?? releaseInfo.version?.join('.');
+    if (!targetVersion) return;
+
     const [minVersion, limitVersion] = fullResourceRange;
-    if (deviceType === EDeviceType.Touch && updateType === 'firmware' && targetVersion) {
-      if (
-        semver.lt(currentVersion, minVersion) &&
-        semver.gte(targetVersion, limitVersion) &&
-        this.payload.platform !== 'desktop'
-      ) {
-        throw ERRORS.TypedError(HardwareErrorCode.UseDesktopToUpdateFirmware);
-      }
+    const currentVersionUnknown =
+      !semver.valid(currentVersion) || semver.eq(currentVersion, '0.0.0');
+    if (
+      (currentVersionUnknown || semver.lt(currentVersion, minVersion)) &&
+      semver.gte(targetVersion, limitVersion) &&
+      this.payload.platform !== 'desktop'
+    ) {
+      throw ERRORS.TypedError(HardwareErrorCode.UseDesktopToUpdateFirmware);
     }
   }
 

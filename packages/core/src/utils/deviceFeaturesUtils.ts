@@ -373,9 +373,10 @@ export const getFirmwareUpdateFieldArray = (
       return ['firmware-v8', 'firmware'];
     }
     if (semver.gte(currentVersion, '3.4.0')) {
-      // Keep the 4.0.0 migration discoverable; FirmwareUpdateV2 enforces UseDesktopToUpdateFirmware
-      // even for binary-only web uploads by inspecting the Touch firmware header version.
-      return ['firmware-v2', 'firmware'];
+      // Expose firmware-v8 instead of legacy binary-only firmware-v2 so online web selection
+      // passes params.version and hits UseDesktopToUpdateFirmware (413), while keeping
+      // Local File binary-only uploads unblocked after manual Board Mode resource migration.
+      return ['firmware-v8', 'firmware'];
     }
     return ['firmware'];
   }

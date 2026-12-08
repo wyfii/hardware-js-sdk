@@ -71,16 +71,16 @@ describe('getFirmwareUpdateFieldArray', () => {
     ).toEqual(['firmware-v8']);
   });
 
-  test('Touch firmware update keeps 4.0.0 migration discoverable for 3.4.0..3.x', () => {
+  test('Touch firmware update exposes latest firmware-v8 for 3.4.0..3.x (enforcing desktop migration online)', () => {
     expect(getFirmwareUpdateFieldArray(createTouchFeatures('3.3.0'), 'firmware')).toEqual([
       'firmware',
     ]);
     expect(getFirmwareUpdateFieldArray(createTouchFeatures('3.4.0'), 'firmware')).toEqual([
-      'firmware-v2',
+      'firmware-v8',
       'firmware',
     ]);
     expect(getFirmwareUpdateFieldArray(createTouchFeatures('3.14.0'), 'firmware')).toEqual([
-      'firmware-v2',
+      'firmware-v8',
       'firmware',
     ]);
   });
