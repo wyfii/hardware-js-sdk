@@ -188,21 +188,23 @@ export default class DataManager {
         }
         // On Touch, incremental UI resource archives (e.g. 4.0.0 -> 4.12.0) are incompatible
         // with legacy firmware below fullResourceRange[0] (e.g. 3.4.0 < 3.5.0); never apply
-        // them during a cross-migration install. Keep scoped to Touch so Pro bootloader
-        // recovery ('0.0.0') via FirmwareUpdateV3 continues to install its resource archive.
-        if (
-          deviceType === EDeviceType.Touch &&
-          Array.isArray(item.fullResourceRange) &&
-          item.fullResourceRange.length >= 2
-        ) {
+        // them during a cross-migration install. Fail closed if fullResourceRange is declared
+        // with invalid bounds or if currentVersion cannot be validated. Keep scoped to Touch
+        // so Pro bootloader recovery ('0.0.0') via FirmwareUpdateV3 continues to install its
+        // resource archive.
+        if (deviceType === EDeviceType.Touch && item.fullResourceRange !== undefined) {
+          if (!Array.isArray(item.fullResourceRange) || item.fullResourceRange.length < 2) {
+            return false;
+          }
           const [minVersion, limitVersion] = item.fullResourceRange;
           if (
-            semver.valid(currentVersion) &&
-            semver.valid(minVersion) &&
-            semver.valid(limitVersion) &&
-            semver.lt(currentVersion, minVersion) &&
-            semver.gte(itemVersion, limitVersion)
+            !semver.valid(currentVersion) ||
+            !semver.valid(minVersion) ||
+            !semver.valid(limitVersion)
           ) {
+            return false;
+          }
+          if (semver.lt(currentVersion, minVersion) && semver.gte(itemVersion, limitVersion)) {
             return false;
           }
         }

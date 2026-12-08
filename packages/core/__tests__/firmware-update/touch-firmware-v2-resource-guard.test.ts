@@ -3,6 +3,9 @@ import { EDeviceType, EFirmwareType, HardwareErrorCode } from '@onekeyfe/hd-shar
 import FirmwareUpdateV2, {
   extractTouchFirmwareVersionFromBinary,
 } from '../../src/api/FirmwareUpdateV2';
+import DeviceUpdateBootloader from '../../src/api/device/DeviceUpdateBootloader';
+import * as getBinaryModule from '../../src/api/firmware/getBinary';
+import * as uploadFirmwareModule from '../../src/api/firmware/uploadFirmware';
 import { DataManager } from '../../src/data-manager';
 
 import type { Features } from '../../src/types';
@@ -123,6 +126,7 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
       isBootloader: () => isBootloader,
       getCurrentDeviceType: () => EDeviceType.Touch,
       getCurrentFirmwareVersionString: () => currentVersion,
+      toMessageObject: jest.fn(() => ({})),
     };
     return method;
   };
@@ -160,25 +164,49 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
     ).toThrow(expect.objectContaining({ errorCode: HardwareErrorCode.UseDesktopToUpdateFirmware }));
   });
 
-  test('allows Local File binary-only web install after Board Mode resource migration without overwriting with older diff archive', () => {
-    const features = {
+  test('blocks Local File binary-only 4.x migration on Touch 3.4.0 while allowing 3.4.0 reinstall and 4.x->4.x local installs', () => {
+    const touch340 = {
       deviceType: EDeviceType.Touch,
       onekey_version: '3.4.0',
     } as Features;
 
-    const localFileMethod = createMethod({
-      features,
+    const localMigrationMethod = createMethod({
+      features: touch340,
       currentVersion: '3.4.0',
       payload: { platform: 'web', binary: buildTouchSignedBinary(4, 10, 0) },
     });
     expect(() =>
-      localFileMethod.checkVersionForCopyTouchResource(features, EFirmwareType.Universal)
+      localMigrationMethod.checkVersionForCopyTouchResource(touch340, EFirmwareType.Universal)
+    ).toThrow(expect.objectContaining({ errorCode: HardwareErrorCode.UseDesktopToUpdateFirmware }));
+
+    // Reinstalling 3.4.0 (< fullResourceRange[1]) is allowed.
+    const localReinstallMethod = createMethod({
+      features: touch340,
+      currentVersion: '3.4.0',
+      payload: { platform: 'web', binary: buildTouchSignedBinary(3, 4, 0) },
+    });
+    expect(() =>
+      localReinstallMethod.checkVersionForCopyTouchResource(touch340, EFirmwareType.Universal)
     ).not.toThrow();
 
-    // Must not pull an older 4.7.0 diff archive when installing 4.10.0 locally.
+    // Upgrading 4.0.0 -> 4.10.0 locally is allowed because compatible resources are established.
+    const touch400 = {
+      deviceType: EDeviceType.Touch,
+      onekey_version: '4.0.0',
+    } as Features;
+    const local4xMethod = createMethod({
+      features: touch400,
+      currentVersion: '4.0.0',
+      payload: { platform: 'web', binary: buildTouchSignedBinary(4, 10, 0) },
+    });
+    expect(() =>
+      local4xMethod.checkVersionForCopyTouchResource(touch400, EFirmwareType.Universal)
+    ).not.toThrow();
+
+    // Must not pull an older 4.7.0 diff archive when installing 4.10.0 locally on 3.4.0.
     expect(
       DataManager.getSysResourcesLatestRelease({
-        features,
+        features: touch340,
         firmwareType: EFirmwareType.Universal,
         targetVersion: '4.10.0',
       })
@@ -187,7 +215,7 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
     // Must not pull the 4.0.0 -> 4.12.0 incremental diff archive onto a 3.4.0 device.
     expect(
       DataManager.getSysResourcesLatestRelease({
-        features,
+        features: touch340,
         firmwareType: EFirmwareType.Universal,
         targetVersion: '4.12.0',
       })
@@ -196,30 +224,85 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
     // Must not pull 4.12.0 diff archive when reinstalling 3.4.0.
     expect(
       DataManager.getSysResourcesLatestRelease({
-        features,
+        features: touch340,
         firmwareType: EFirmwareType.Universal,
         targetVersion: '3.4.0',
       })
     ).toBeUndefined();
   });
 
-  test('does not block bootloader updates via firmwareUpdateV2(isUpdateBootloader: true) on Touch 3.4.0', () => {
-    const features = {
+  test('routes Touch firmwareUpdateV2(isUpdateBootloader: true) through DeviceUpdateBootloader and respects forcedUpdateRes', async () => {
+    const touch340 = {
       deviceType: EDeviceType.Touch,
       onekey_version: '3.4.0',
     } as Features;
 
-    const bootloaderViaV2Method = createMethod({
-      features,
-      currentVersion: '3.4.0',
-      payload: { platform: 'web', isUpdateBootloader: true },
-    });
-    expect(() =>
-      bootloaderViaV2Method.checkVersionForCopyTouchResource(features, EFirmwareType.Universal)
-    ).not.toThrow();
+    const uploadSpy = jest.spyOn(uploadFirmwareModule, 'uploadFirmwareFromSource');
+    const updateBootloaderSpy = jest
+      .spyOn(DeviceUpdateBootloader.prototype, 'updateTouchBootloader')
+      .mockResolvedValue(true);
+
+    try {
+      // Touch 3.4.0 normal mode must be rejected by DeviceUpdateBootloader before any write.
+      const touch340Method = createMethod({
+        features: touch340,
+        currentVersion: '3.4.0',
+        payload: { platform: 'web', isUpdateBootloader: true },
+      });
+      (touch340Method as any).device.isProtocolV2 = () => false;
+      (touch340Method as any).device.getCurrentFirmwareType = () => EFirmwareType.Universal;
+      (touch340Method as any).postMessage = jest.fn();
+
+      await expect(touch340Method.run()).rejects.toMatchObject({
+        errorCode: HardwareErrorCode.RuntimeError,
+      });
+      expect(uploadSpy).not.toHaveBeenCalled();
+      expect(updateBootloaderSpy).not.toHaveBeenCalled();
+
+      // Touch 4.1.0 normal mode with isUpdateBootloader + forcedUpdateRes refreshes UI resources
+      // and delegates the bootloader update to DeviceUpdateBootloader.updateTouchBootloader.
+      const touch410 = {
+        deviceType: EDeviceType.Touch,
+        onekey_version: '4.1.0',
+      } as Features;
+      const getSysResourceBinarySpy = jest
+        .spyOn(getBinaryModule, 'getSysResourceBinary')
+        .mockResolvedValue({ binary: new ArrayBuffer(16) } as any);
+      const updateResourcesSpy = jest
+        .spyOn(uploadFirmwareModule, 'updateResources')
+        .mockResolvedValue(true as any);
+
+      const touch410Method = createMethod({
+        features: touch410,
+        currentVersion: '4.1.0',
+        payload: {
+          platform: 'web',
+          isUpdateBootloader: true,
+          forcedUpdateRes: true,
+        },
+      });
+      (touch410Method as any).device.isProtocolV2 = () => false;
+      (touch410Method as any).device.getCurrentFirmwareType = () => EFirmwareType.Universal;
+      (touch410Method as any).device.getCommands = () => ({ typedCall: jest.fn() });
+      (touch410Method as any).postMessage = jest.fn();
+
+      await expect(touch410Method.run()).resolves.toBe(true);
+      expect(getSysResourceBinarySpy).toHaveBeenCalledWith(
+        'https://example.com/res-4.0.0-4.12.0.zip'
+      );
+      expect(updateResourcesSpy).toHaveBeenCalledTimes(1);
+      expect(updateBootloaderSpy).toHaveBeenCalledTimes(1);
+      expect(uploadSpy).not.toHaveBeenCalled();
+
+      getSysResourceBinarySpy.mockRestore();
+      updateResourcesSpy.mockRestore();
+    } finally {
+      uploadSpy.mockRestore();
+      updateBootloaderSpy.mockRestore();
+    }
   });
 
-  test('allows erased bootloader recovery (firmware_present: false) but blocks unreadable present firmware on web', () => {
+  test('blocks Touch 4.x migration in bootloader mode and legacy desktop without a prepared full resource archive', () => {
     const erasedFeatures = {
       deviceType: EDeviceType.Touch,
       bootloader_mode: true,
@@ -234,7 +317,7 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
     });
     expect(() =>
       erasedRecoveryMethod.checkVersionForCopyTouchResource(erasedFeatures, EFirmwareType.Universal)
-    ).not.toThrow();
+    ).toThrow(expect.objectContaining({ errorCode: HardwareErrorCode.UseDesktopToUpdateFirmware }));
 
     const presentUnknownFeatures = {
       deviceType: EDeviceType.Touch,
@@ -254,6 +337,61 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
         EFirmwareType.Universal
       )
     ).toThrow(expect.objectContaining({ errorCode: HardwareErrorCode.UseDesktopToUpdateFirmware }));
+
+    // Legacy desktop without a prepared full-resource plan also cannot prove compatible resources.
+    const touch340 = {
+      deviceType: EDeviceType.Touch,
+      onekey_version: '3.4.0',
+    } as Features;
+    const legacyDesktopMethod = createMethod({
+      features: touch340,
+      currentVersion: '3.4.0',
+      payload: { platform: 'desktop', version: [4, 12, 0] },
+    });
+    expect(() =>
+      legacyDesktopMethod.checkVersionForCopyTouchResource(touch340, EFirmwareType.Universal)
+    ).toThrow(expect.objectContaining({ errorCode: HardwareErrorCode.UseDesktopToUpdateFirmware }));
+
+    // Desktop prepared plan with resource target in application mode is allowed.
+    const preparedDesktopMethod = createMethod({
+      features: touch340,
+      currentVersion: '3.4.0',
+      payload: { platform: 'desktop', version: [4, 12, 0] },
+    });
+    (preparedDesktopMethod as any).params.preparedPlan = {
+      targetsToUpdate: ['resource', 'firmware'],
+    };
+    expect(() =>
+      preparedDesktopMethod.checkVersionForCopyTouchResource(touch340, EFirmwareType.Universal)
+    ).not.toThrow();
+  });
+
+  test('rejects malformed fullResourceRange in both migration guard and incremental resource selector', () => {
+    (DataManager.deviceMap.touch as any)['firmware-v8'][0].fullResourceRange = [
+      'not-a-semver',
+      '4.0.0',
+    ];
+    const touch340 = {
+      deviceType: EDeviceType.Touch,
+      onekey_version: '3.4.0',
+    } as Features;
+
+    const method = createMethod({
+      features: touch340,
+      currentVersion: '3.4.0',
+      payload: { platform: 'web', version: [4, 12, 0] },
+    });
+    expect(() =>
+      method.checkVersionForCopyTouchResource(touch340, EFirmwareType.Universal)
+    ).toThrow(expect.objectContaining({ errorCode: HardwareErrorCode.RuntimeError }));
+
+    expect(
+      DataManager.getSysResourcesLatestRelease({
+        features: touch340,
+        firmwareType: EFirmwareType.Universal,
+        targetVersion: '4.12.0',
+      })
+    ).toBeUndefined();
   });
 
   test('resolves matching resource archive from sibling Touch fields for older releases like 4.11.0', () => {

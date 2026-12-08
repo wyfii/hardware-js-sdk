@@ -36,8 +36,9 @@ import {
   getFirmwareUpdatePreparedRawArtifact,
   validateFirmwareUpdatePreparedPlan,
 } from './firmware/FirmwareUpdatePreparedPlan';
+import DeviceUpdateBootloader from './device/DeviceUpdateBootloader';
 
-import type { Features, KnownDevice } from '../types';
+import type { Features, IFirmwareReleaseInfo, KnownDevice } from '../types';
 import type { FirmwareBinary } from './firmware/getBinary';
 import type {
   FirmwareArtifactReader,
@@ -514,9 +515,61 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
     return isTouchMode && semver.gte(currentVersion, '3.2.0');
   }
 
+  private resolveTouchReleaseInfoForMigration(
+    features: Features,
+    firmwareType: EFirmwareType,
+    requestedTargetVersion?: string
+  ): IFirmwareReleaseInfo | undefined {
+    const primaryRelease = getInfo({
+      features,
+      updateType: 'firmware',
+      targetVersion: requestedTargetVersion,
+      firmwareType,
+    });
+    if (
+      primaryRelease &&
+      (!requestedTargetVersion ||
+        (Array.isArray(primaryRelease.version) &&
+          semver.valid(primaryRelease.version.join('.')) &&
+          semver.eq(primaryRelease.version.join('.'), requestedTargetVersion)))
+    ) {
+      return primaryRelease;
+    }
+
+    const touchMap = DataManager.deviceMap[EDeviceType.Touch];
+    if (!touchMap) {
+      return primaryRelease ?? undefined;
+    }
+
+    const isBtcOnly = firmwareType === 'bitcoinonly';
+    const allReleases: IFirmwareReleaseInfo[] = Object.entries(touchMap)
+      .filter(
+        ([field, list]) =>
+          field.startsWith('firmware') &&
+          field.startsWith('firmware-btc') === isBtcOnly &&
+          Array.isArray(list)
+      )
+      .flatMap(([, list]) => list as IFirmwareReleaseInfo[]);
+
+    if (requestedTargetVersion) {
+      const exactMatch = allReleases.find(
+        item =>
+          Array.isArray(item.version) &&
+          semver.valid(item.version.join('.')) &&
+          semver.eq(item.version.join('.'), requestedTargetVersion)
+      );
+      if (exactMatch) {
+        return exactMatch;
+      }
+    }
+
+    const releaseWithRange = allReleases.find(item => item.fullResourceRange !== undefined);
+    return releaseWithRange ?? primaryRelease ?? undefined;
+  }
+
   /**
    * Check the version number of Touch to determine if it
-   * needs to be upgraded via the desktop
+   * needs full-resource migration before writing firmware.
    */
   checkVersionForCopyTouchResource(features: Features | undefined, firmwareType: EFirmwareType) {
     if (!features) return;
@@ -530,52 +583,110 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
     }
 
     const currentVersion = this.device.getCurrentFirmwareVersionString() ?? '0.0.0';
-    const isErasedBootloaderDevice =
-      this.device.isBootloader() &&
-      (features.firmware_present === false || features.firmwarePresent === false);
-    // Allow bootloader recovery when firmware is explicitly erased (e.g. interrupted 4.x update).
-    // Do NOT skip when firmware is still present in bootloader mode with an unreadable version,
-    // because legacy 3.x resources may still be on the device.
-    if (isErasedBootloaderDevice) {
-      return;
-    }
-
-    // Preserve local-file binary-only web installs (official Touch 3.4.0 -> 4.10.0 guide after
-    // manual Board Mode full-resource migration), while still enforcing fullResourceRange for
-    // explicit params.version and default-release calls (neither version nor binary supplied).
     const explicitTargetVersion =
       this.params.version && this.params.version.length > 0
         ? this.params.version.join('.')
         : undefined;
-    const isBinaryOnlyUpload = !explicitTargetVersion && this.params.binary !== undefined;
-    if (isBinaryOnlyUpload) {
+    const binaryTargetVersion =
+      this.params.binary !== undefined
+        ? extractTouchFirmwareVersionFromBinary(this.params.binary)
+        : undefined;
+    const requestedTargetVersion = explicitTargetVersion ?? binaryTargetVersion;
+
+    const releaseInfo = this.resolveTouchReleaseInfoForMigration(
+      features,
+      firmwareType,
+      requestedTargetVersion
+    );
+    if (!releaseInfo) return;
+
+    const { fullResourceRange } = releaseInfo;
+    if (fullResourceRange === undefined) return;
+    if (!Array.isArray(fullResourceRange) || fullResourceRange.length < 2) {
+      throw ERRORS.TypedError(
+        HardwareErrorCode.RuntimeError,
+        'Invalid Touch fullResourceRange configuration'
+      );
+    }
+
+    const [minVersion, limitVersion] = fullResourceRange;
+    if (!semver.valid(minVersion) || !semver.valid(limitVersion)) {
+      throw ERRORS.TypedError(
+        HardwareErrorCode.RuntimeError,
+        'Invalid Touch fullResourceRange configuration'
+      );
+    }
+
+    const targetVersion = requestedTargetVersion ?? releaseInfo.version?.join('.');
+    if (!targetVersion || !semver.valid(targetVersion)) {
+      throw ERRORS.TypedError(
+        HardwareErrorCode.RuntimeError,
+        'Invalid Touch target firmware version for resource migration check'
+      );
+    }
+
+    const currentVersionUnknown =
+      !semver.valid(currentVersion) || semver.eq(currentVersion, '0.0.0');
+    const requiresFullResourceMigration =
+      (currentVersionUnknown || semver.lt(currentVersion, minVersion)) &&
+      semver.gte(targetVersion, limitVersion);
+
+    if (!requiresFullResourceMigration) {
       return;
     }
 
-    const releaseInfo = getInfo({
-      features,
-      updateType: this.params.updateType,
-      targetVersion: explicitTargetVersion,
-      firmwareType,
-    });
-    if (!releaseInfo) return;
-    const { fullResourceRange } = releaseInfo;
-    if (!Array.isArray(fullResourceRange) || fullResourceRange.length < 2) return;
+    // Only allow a Touch migration write when compatible resources are already
+    // established (checked above) or this execution will apply a verified
+    // prepared full resource archive in application mode before rebooting.
+    const canApplyVerifiedFullResource =
+      !this.device.isBootloader() &&
+      this.payload.platform === 'desktop' &&
+      (this.params.preparedPlan?.targetsToUpdate.includes('resource') ?? false) &&
+      this.isSupportResourceUpdate(this.params.updateType);
 
-    const targetVersion = explicitTargetVersion ?? releaseInfo.version?.join('.');
-    if (!targetVersion || !semver.valid(targetVersion)) return;
-
-    const [minVersion, limitVersion] = fullResourceRange;
-    if (!semver.valid(minVersion) || !semver.valid(limitVersion)) return;
-    const currentVersionUnknown =
-      !semver.valid(currentVersion) || semver.eq(currentVersion, '0.0.0');
-    if (
-      (currentVersionUnknown || semver.lt(currentVersion, minVersion)) &&
-      semver.gte(targetVersion, limitVersion) &&
-      this.payload.platform !== 'desktop'
-    ) {
+    if (!canApplyVerifiedFullResource) {
       throw ERRORS.TypedError(HardwareErrorCode.UseDesktopToUpdateFirmware);
     }
+  }
+
+  private async applyLegacyUiResourceUpdate(features: Features, firmwareType: EFirmwareType) {
+    const { device, params } = this;
+    this.postTipMessage('CheckLatestUiResource');
+    const targetVersion =
+      params.version && params.version.length > 0
+        ? params.version.join('.')
+        : extractTouchFirmwareVersionFromBinary(params.binary);
+    const resourceUrl = DataManager.getSysResourcesLatestRelease({
+      features,
+      forcedUpdateRes: params.forcedUpdateRes,
+      firmwareType,
+      targetVersion,
+    });
+    if (!resourceUrl) {
+      return;
+    }
+    this.postTipMessage('DownloadLatestUiResource');
+    if (
+      params.artifactReader ||
+      DataManager.getSettings('firmwareManifestMode') === 'external-only'
+    ) {
+      throw ERRORS.TypedError(
+        HardwareErrorCode.RuntimeError,
+        'Firmware resource must be prepared by the external firmware host',
+        {
+          firmwareUpdateCode: 'FirmwareArtifactsNotPrepared',
+          artifactName: 'resource',
+        }
+      );
+    }
+    const resourceBinary: ArrayBuffer | Buffer = (await getSysResourceBinary(resourceUrl)).binary;
+    this.postTipMessage('DownloadLatestUiResourceSuccess');
+    await updateResources(
+      this.device.getCommands().typedCall.bind(this.device.getCommands()),
+      this.postMessage,
+      device,
+      resourceBinary
+    );
   }
 
   async run() {
@@ -687,6 +798,52 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
         }
       };
 
+      if (
+        deviceType === EDeviceType.Touch &&
+        params.updateType === 'firmware' &&
+        params.isUpdateBootloader
+      ) {
+        const bootloaderUpdater = new DeviceUpdateBootloader({
+          id: this.responseID,
+          payload: {
+            ...this.payload,
+            method: 'deviceUpdateBootloader',
+          },
+        });
+        bootloaderUpdater.init();
+        bootloaderUpdater.device = this.device;
+        bootloaderUpdater.postMessage = this.postMessage;
+        bootloaderUpdater.connectId = this.connectId;
+        bootloaderUpdater.assertTouchNormalModeBootloaderUpdateSupported(device, features);
+
+        if (
+          params.forcedUpdateRes &&
+          !device.isBootloader() &&
+          features &&
+          this.isSupportResourceUpdate(params.updateType)
+        ) {
+          await this.applyLegacyUiResourceUpdate(features, firmwareType);
+        }
+
+        const hasExplicitBootloaderInput =
+          params.binary !== undefined ||
+          params.artifact !== undefined ||
+          (params.version && params.version.length > 0);
+        const bootloaderSource = hasExplicitBootloaderInput
+          ? await acquireFirmwareSource()
+          : undefined;
+        const response = await bootloaderUpdater.updateTouchBootloader({
+          device,
+          features,
+          firmwareType,
+          source: bootloaderSource,
+        });
+        if (this.connectId) {
+          DevicePool.clearDeviceCache(this.connectId);
+        }
+        return response;
+      }
+
       const preparedResourceRequested =
         !params.isUpdateBootloader &&
         params.updateType === 'firmware' &&
@@ -750,43 +907,11 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
             await Promise.all(sources.map(entry => entry.source.close().catch(() => undefined)));
           }
           this.postTipMessage('DownloadLatestUiResourceSuccess');
-        } else if (!params.isUpdateBootloader && this.isSupportResourceUpdate(params.updateType)) {
-          this.postTipMessage('CheckLatestUiResource');
-          const targetVersion =
-            params.version && params.version.length > 0
-              ? params.version.join('.')
-              : extractTouchFirmwareVersionFromBinary(params.binary);
-          const resourceUrl = DataManager.getSysResourcesLatestRelease({
-            features,
-            forcedUpdateRes: params.forcedUpdateRes,
-            firmwareType,
-            targetVersion,
-          });
-          if (resourceUrl) {
-            this.postTipMessage('DownloadLatestUiResource');
-            if (
-              params.artifactReader ||
-              DataManager.getSettings('firmwareManifestMode') === 'external-only'
-            ) {
-              throw ERRORS.TypedError(
-                HardwareErrorCode.RuntimeError,
-                'Firmware resource must be prepared by the external firmware host',
-                {
-                  firmwareUpdateCode: 'FirmwareArtifactsNotPrepared',
-                  artifactName: 'resource',
-                }
-              );
-            }
-            const resourceBinary: ArrayBuffer | Buffer = (await getSysResourceBinary(resourceUrl))
-              .binary;
-            this.postTipMessage('DownloadLatestUiResourceSuccess');
-            await updateResources(
-              this.device.getCommands().typedCall.bind(this.device.getCommands()),
-              this.postMessage,
-              device,
-              resourceBinary
-            );
-          }
+        } else if (
+          (!params.isUpdateBootloader || params.forcedUpdateRes) &&
+          this.isSupportResourceUpdate(params.updateType)
+        ) {
+          await this.applyLegacyUiResourceUpdate(features, firmwareType);
         }
 
         // The request may outlive the current transport command instance.
