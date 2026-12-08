@@ -278,4 +278,70 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
       })
     ).toBe('https://example.com/res-4.0.0-4.12.0.zip');
   });
+
+  test('preserves OneKey Pro bootloader recovery (0.0.0) and exact-version sibling resource resolution', () => {
+    const originalProMap = DataManager.deviceMap.pro;
+    try {
+      DataManager.deviceMap.pro = {
+        'firmware-v6': [
+          {
+            required: false,
+            version: [4, 14, 0],
+            url: 'https://example.com/pro-4.14.0.bin',
+            resource: 'https://example.com/res-4.8.0-4.14.0.zip',
+            fullResourceRange: ['3.5.0', '4.0.0'],
+            fingerprint: '',
+            changelog: { 'zh-CN': '', 'en-US': '' },
+          },
+        ],
+        'firmware-v8': [
+          {
+            required: false,
+            version: [4, 21, 0],
+            url: 'https://example.com/pro-4.21.0.bin',
+            resource: 'https://example.com/res-4.8.0-4.19.0.zip',
+            fullResourceRange: ['3.5.0', '4.0.0'],
+            fingerprint: '',
+            changelog: { 'zh-CN': '', 'en-US': '' },
+          },
+          {
+            required: true,
+            version: [4, 9, 1],
+            url: 'https://example.com/pro-4.9.1.bin',
+            resource: 'https://example.com/resource-4.8.0-4.9.1.zip',
+            fingerprint: '',
+            changelog: { 'zh-CN': '', 'en-US': '' },
+          },
+        ],
+        ble: [],
+      } as any;
+
+      // Pro bootloader recovery (0.0.0) must still resolve its latest UI resource archive.
+      expect(
+        DataManager.getSysResourcesLatestRelease({
+          features: {
+            deviceType: EDeviceType.Pro,
+            bootloader_mode: true,
+            firmware_present: false,
+          } as Features,
+          forcedUpdateRes: true,
+          firmwareType: EFirmwareType.Universal,
+        })
+      ).toBe('https://example.com/res-4.8.0-4.19.0.zip');
+
+      // Multi-entry firmware-v8 (4.21.0 + 4.9.1) must not prematurely match 4.9.1 when targeting 4.14.0.
+      expect(
+        DataManager.getSysResourcesLatestRelease({
+          features: {
+            deviceType: EDeviceType.Pro,
+            onekey_version: '4.8.0',
+          } as Features,
+          firmwareType: EFirmwareType.Universal,
+          targetVersion: '4.14.0',
+        })
+      ).toBe('https://example.com/res-4.8.0-4.14.0.zip');
+    } finally {
+      DataManager.deviceMap.pro = originalProMap;
+    }
+  });
 });

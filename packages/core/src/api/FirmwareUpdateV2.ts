@@ -543,7 +543,10 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
     // Preserve local-file binary-only web installs (official Touch 3.4.0 -> 4.10.0 guide after
     // manual Board Mode full-resource migration), while still enforcing fullResourceRange for
     // explicit params.version and default-release calls (neither version nor binary supplied).
-    const explicitTargetVersion = this.params.version?.join('.');
+    const explicitTargetVersion =
+      this.params.version && this.params.version.length > 0
+        ? this.params.version.join('.')
+        : undefined;
     const isBinaryOnlyUpload = !explicitTargetVersion && this.params.binary !== undefined;
     if (isBinaryOnlyUpload) {
       return;
@@ -557,12 +560,13 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
     });
     if (!releaseInfo) return;
     const { fullResourceRange } = releaseInfo;
-    if (!fullResourceRange) return;
+    if (!Array.isArray(fullResourceRange) || fullResourceRange.length < 2) return;
 
     const targetVersion = explicitTargetVersion ?? releaseInfo.version?.join('.');
-    if (!targetVersion) return;
+    if (!targetVersion || !semver.valid(targetVersion)) return;
 
     const [minVersion, limitVersion] = fullResourceRange;
+    if (!semver.valid(minVersion) || !semver.valid(limitVersion)) return;
     const currentVersionUnknown =
       !semver.valid(currentVersion) || semver.eq(currentVersion, '0.0.0');
     if (
@@ -746,10 +750,12 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
             await Promise.all(sources.map(entry => entry.source.close().catch(() => undefined)));
           }
           this.postTipMessage('DownloadLatestUiResourceSuccess');
-        } else if (this.isSupportResourceUpdate(params.updateType)) {
+        } else if (!params.isUpdateBootloader && this.isSupportResourceUpdate(params.updateType)) {
           this.postTipMessage('CheckLatestUiResource');
           const targetVersion =
-            params.version?.join('.') ?? extractTouchFirmwareVersionFromBinary(params.binary);
+            params.version && params.version.length > 0
+              ? params.version.join('.')
+              : extractTouchFirmwareVersionFromBinary(params.binary);
           const resourceUrl = DataManager.getSysResourcesLatestRelease({
             features,
             forcedUpdateRes: params.forcedUpdateRes,

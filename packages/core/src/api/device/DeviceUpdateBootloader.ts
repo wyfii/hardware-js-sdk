@@ -98,6 +98,8 @@ export default class DeviceUpdateBootloader extends FirmwareUpdateBaseMethod<any
     binary?: ArrayBuffer;
     source?: FirmwareByteSource;
   }) {
+    this.assertTouchNormalModeBootloaderUpdateSupported(device, features);
+
     if (preparedSource) {
       if (!(await checkBootloaderSourceLength(preparedSource))) {
         throw ERRORS.TypedError(HardwareErrorCode.CheckDownloadFileError);
@@ -111,7 +113,6 @@ export default class DeviceUpdateBootloader extends FirmwareUpdateBaseMethod<any
         return result;
       }
       if (features && !device.isBootloader()) {
-        this.assertTouchNormalModeBootloaderUpdateSupported(device, features);
         await updateBootloaderFromSource(
           this.device.getCommands().typedCall.bind(this.device.getCommands()),
           this.postMessage,
@@ -161,7 +162,6 @@ export default class DeviceUpdateBootloader extends FirmwareUpdateBaseMethod<any
     }
 
     if (features && !device.isBootloader()) {
-      this.assertTouchNormalModeBootloaderUpdateSupported(device, features);
       // Use original updateBootloader logic for normal mode
       await updateBootloader(
         this.device.getCommands().typedCall.bind(this.device.getCommands()),

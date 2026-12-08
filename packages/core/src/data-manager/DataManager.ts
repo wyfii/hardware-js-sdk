@@ -171,27 +171,35 @@ export default class DataManager {
 
     if (deviceType !== EDeviceType.Pro && deviceType !== EDeviceType.Touch) return undefined;
 
+    const hasValidTargetVersion = Boolean(targetVersion && semver.valid(targetVersion));
+    const validatedTargetVersion = hasValidTargetVersion ? targetVersion : undefined;
     const firmwareUpdateField = getFirmwareUpdateField({
       features,
       updateType: 'firmware',
-      targetVersion,
+      targetVersion: validatedTargetVersion,
       firmwareType,
     }) as IFirmwareField;
     const currentVersion = deviceFirmwareVersion.join('.');
-    const hasValidTargetVersion = Boolean(targetVersion && semver.valid(targetVersion));
     const filterMatchingReleases = (list: IFirmwareReleaseInfo[] = []) =>
       list.filter(item => {
         const itemVersion = item.version.join('.');
-        if (hasValidTargetVersion && targetVersion && semver.gt(itemVersion, targetVersion)) {
+        if (validatedTargetVersion && !semver.eq(itemVersion, validatedTargetVersion)) {
           return false;
         }
-        // Incremental UI resource archives (e.g. 4.0.0 -> 4.12.0) are incompatible with
-        // legacy firmware below fullResourceRange[0] (e.g. 3.4.0 < 3.5.0); never apply
-        // them during a cross-migration install.
-        if (item.fullResourceRange) {
+        // On Touch, incremental UI resource archives (e.g. 4.0.0 -> 4.12.0) are incompatible
+        // with legacy firmware below fullResourceRange[0] (e.g. 3.4.0 < 3.5.0); never apply
+        // them during a cross-migration install. Keep scoped to Touch so Pro bootloader
+        // recovery ('0.0.0') via FirmwareUpdateV3 continues to install its resource archive.
+        if (
+          deviceType === EDeviceType.Touch &&
+          Array.isArray(item.fullResourceRange) &&
+          item.fullResourceRange.length >= 2
+        ) {
           const [minVersion, limitVersion] = item.fullResourceRange;
           if (
             semver.valid(currentVersion) &&
+            semver.valid(minVersion) &&
+            semver.valid(limitVersion) &&
             semver.lt(currentVersion, minVersion) &&
             semver.gte(itemVersion, limitVersion)
           ) {
@@ -212,7 +220,7 @@ export default class DataManager {
     // When targeting an older release (e.g. Touch 4.11.0 in firmware-v6 while firmware-v8
     // holds 4.12.0), search sibling firmware fields of the same firmwareType for an exact
     // version match so we never overwrite a manually migrated release with an older archive.
-    if (hasValidTargetVersion && targetVersion) {
+    if (validatedTargetVersion) {
       const deviceConfig = this.deviceMap[deviceType];
       if (deviceConfig) {
         const isBtcOnlyField = firmwareUpdateField.startsWith('firmware-btc');
@@ -224,11 +232,7 @@ export default class DataManager {
               field.startsWith('firmware-btc') === isBtcOnlyField &&
               Array.isArray(list)
           )
-          .flatMap(([, list]) =>
-            filterMatchingReleases(list as IFirmwareReleaseInfo[]).filter(item =>
-              semver.eq(item.version.join('.'), targetVersion)
-            )
-          );
+          .flatMap(([, list]) => filterMatchingReleases(list as IFirmwareReleaseInfo[]));
         return findLatestRelease(siblingCandidates)?.resource;
       }
     }

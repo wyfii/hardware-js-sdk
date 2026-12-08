@@ -319,7 +319,7 @@ export const getFirmwareUpdateField = ({
   }
 
   if (deviceType === EDeviceType.Touch) {
-    if (targetVersion) {
+    if (targetVersion && semver.valid(targetVersion)) {
       if (semver.eq(targetVersion, '4.0.0')) return 'firmware-v2';
       if (semver.gt(targetVersion, '4.0.0')) return latestFirmwareField;
     }
