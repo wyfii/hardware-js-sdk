@@ -424,10 +424,56 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
     });
     (preparedDesktopMethod as any).params.preparedPlan = {
       targetsToUpdate: ['resource', 'firmware'],
+      artifacts: [
+        {
+          target: 'resource',
+          logicalName: 'full-resource',
+          artifact: {
+            artifactRef: 'ref-full',
+            size: 4096,
+            sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          },
+        },
+      ],
     };
     expect(() =>
       preparedDesktopMethod.checkVersionForCopyTouchResource(touch340, EFirmwareType.Universal)
     ).not.toThrow();
+
+    // Desktop prepared plan carrying an incremental resource ZIP (no logicalName: 'full-resource')
+    // must be rejected even when fullResourceFingerprint is absent from release metadata.
+    (preparedDesktopMethod as any).params.preparedPlan = {
+      targetsToUpdate: ['resource', 'firmware'],
+      artifacts: [
+        {
+          target: 'resource',
+          artifact: {
+            artifactRef: 'ref-incremental',
+            size: 1024,
+            sha256: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+          },
+        },
+      ],
+    };
+    expect(() =>
+      preparedDesktopMethod.checkVersionForCopyTouchResource(touch340, EFirmwareType.Universal)
+    ).toThrow(expect.objectContaining({ errorCode: HardwareErrorCode.UseDesktopToUpdateFirmware }));
+
+    // Restore full-resource artifact for subsequent checks.
+    (preparedDesktopMethod as any).params.preparedPlan = {
+      targetsToUpdate: ['resource', 'firmware'],
+      artifacts: [
+        {
+          target: 'resource',
+          logicalName: 'full-resource',
+          artifact: {
+            artifactRef: 'ref-full',
+            size: 4096,
+            sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          },
+        },
+      ],
+    };
 
     // Desktop prepared plan must be rejected when the release omits fullResource
     // (planner must also refuse to fall back to the incremental resource ZIP).
@@ -470,6 +516,7 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
       artifacts: [
         {
           target: 'resource',
+          logicalName: 'full-resource',
           artifact: {
             artifactRef: 'ref-incremental',
             size: 1024,

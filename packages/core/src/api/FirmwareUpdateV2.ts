@@ -703,13 +703,12 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
     const hasMatchingFullResourceArtifact =
       Boolean(releaseInfo.fullResource) &&
       (this.params.preparedPlan?.targetsToUpdate.includes('resource') ?? false) &&
+      preparedResourceArtifact?.logicalName === 'full-resource' &&
       (!releaseInfo.fullResourceFingerprint ||
-        (Boolean(preparedResourceArtifact) &&
-          preparedResourceArtifact?.artifact.sha256.toLowerCase() ===
-            releaseInfo.fullResourceFingerprint.toLowerCase())) &&
+        preparedResourceArtifact.artifact.sha256.toLowerCase() ===
+          releaseInfo.fullResourceFingerprint.toLowerCase()) &&
       (releaseInfo.fullResourceExpectedSize === undefined ||
-        (Boolean(preparedResourceArtifact) &&
-          preparedResourceArtifact?.artifact.size === releaseInfo.fullResourceExpectedSize));
+        preparedResourceArtifact.artifact.size === releaseInfo.fullResourceExpectedSize);
     const canApplyVerifiedFullResource =
       !this.device.isBootloader() &&
       this.payload.platform === 'desktop' &&

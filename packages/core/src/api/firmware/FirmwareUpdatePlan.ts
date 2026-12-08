@@ -848,15 +848,14 @@ export const buildFirmwareUpdatePlan = ({
           platform,
         });
         if (resourceUrl) {
+          const isFullResource = resourceUrl === asString(firmwareRelease.fullResource);
           const integrity = asIntegrity({
-            size:
-              resourceUrl === asString(firmwareRelease.fullResource)
-                ? firmwareRelease.fullResourceExpectedSize
-                : firmwareRelease.resourceExpectedSize,
-            sha256:
-              resourceUrl === asString(firmwareRelease.fullResource)
-                ? firmwareRelease.fullResourceFingerprint
-                : firmwareRelease.resourceFingerprint,
+            size: isFullResource
+              ? firmwareRelease.fullResourceExpectedSize
+              : firmwareRelease.resourceExpectedSize,
+            sha256: isFullResource
+              ? firmwareRelease.fullResourceFingerprint
+              : firmwareRelease.resourceFingerprint,
           });
           artifacts.push({
             artifactId: 'resource',
@@ -864,6 +863,7 @@ export const buildFirmwareUpdatePlan = ({
             target: 'resource',
             url: assertArtifactUrl(resourceUrl, 'Firmware resource release'),
             container: 'zip',
+            ...(isFullResource ? { logicalName: 'full-resource' } : {}),
             ...integrity,
           });
         }
