@@ -85,6 +85,42 @@ export default class DeviceUpdateBootloader extends FirmwareUpdateBaseMethod<any
     }
   }
 
+  async prepareTouchDefaultBootloaderBinary({
+    features,
+    firmwareType,
+  }: {
+    features?: Features;
+    firmwareType: EFirmwareType;
+  }): Promise<ArrayBuffer> {
+    if (DataManager.getSettings('firmwareManifestMode') === 'external-only') {
+      throw ERRORS.TypedError(
+        HardwareErrorCode.RuntimeError,
+        'Bootloader must be prepared by the external firmware host',
+        {
+          firmwareUpdateCode: 'FirmwareArtifactsNotPrepared',
+          artifactName: 'bootloader',
+        }
+      );
+    }
+    this.postTipMessage(FirmwareUpdateTipMessage.CheckLatestUiResource);
+    const resourceUrl = features ? DataManager.getBootloaderResource(features, firmwareType) : null;
+    let binary: ArrayBuffer | undefined;
+    if (resourceUrl) {
+      this.postTipMessage(FirmwareUpdateTipMessage.DownloadLatestBootloaderResource);
+      const resource = await getSysResourceBinary(resourceUrl);
+      this.postTipMessage(FirmwareUpdateTipMessage.DownloadLatestBootloaderResourceSuccess);
+      if (resource) {
+        binary = resource.binary;
+      }
+    }
+
+    if (!binary || !checkBootloaderLength(binary)) {
+      throw ERRORS.TypedError(HardwareErrorCode.CheckDownloadFileError);
+    }
+
+    return binary;
+  }
+
   async updateTouchBootloader({
     device,
     features,
@@ -123,33 +159,14 @@ export default class DeviceUpdateBootloader extends FirmwareUpdateBaseMethod<any
       }
     }
 
-    let binary = preparedBinary;
-    if (!binary) {
-      if (DataManager.getSettings('firmwareManifestMode') === 'external-only') {
-        throw ERRORS.TypedError(
-          HardwareErrorCode.RuntimeError,
-          'Bootloader must be prepared by the external firmware host',
-          {
-            firmwareUpdateCode: 'FirmwareArtifactsNotPrepared',
-            artifactName: 'bootloader',
-          }
-        );
-      }
-      this.postTipMessage(FirmwareUpdateTipMessage.CheckLatestUiResource);
-      const resourceUrl = features
-        ? DataManager.getBootloaderResource(features, firmwareType)
-        : null;
-      if (resourceUrl) {
-        this.postTipMessage(FirmwareUpdateTipMessage.DownloadLatestBootloaderResource);
-        const resource = await getSysResourceBinary(resourceUrl);
-        this.postTipMessage(FirmwareUpdateTipMessage.DownloadLatestBootloaderResourceSuccess);
-        if (resource) {
-          binary = resource.binary;
-        }
-      }
-    }
+    const binary =
+      preparedBinary ??
+      (await this.prepareTouchDefaultBootloaderBinary({
+        features,
+        firmwareType,
+      }));
 
-    if (!binary || !checkBootloaderLength(binary)) {
+    if (!checkBootloaderLength(binary)) {
       throw ERRORS.TypedError(HardwareErrorCode.CheckDownloadFileError);
     }
 

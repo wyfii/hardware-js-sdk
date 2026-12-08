@@ -428,22 +428,27 @@ const selectResourceUrl = ({
   const range = release.fullResourceRange;
   const currentVersion = getDeviceFirmwareVersion(features).join('.');
   const targetVersion = asVersion(release.version);
-  if (
-    platform === 'desktop' &&
-    fullResource &&
-    targetVersion &&
+  const requiresFullResource =
+    Boolean(targetVersion) &&
     Array.isArray(range) &&
     range.length === 2 &&
     typeof range[0] === 'string' &&
     typeof range[1] === 'string' &&
-    semver.valid(currentVersion) &&
-    semver.valid(targetVersion) &&
-    semver.valid(range[0]) &&
-    semver.valid(range[1]) &&
+    Boolean(semver.valid(currentVersion)) &&
+    Boolean(semver.valid(targetVersion)) &&
+    Boolean(semver.valid(range[0])) &&
+    Boolean(semver.valid(range[1])) &&
     semver.lt(currentVersion, range[0]) &&
-    semver.gte(targetVersion, range[1])
-  ) {
-    return fullResource;
+    semver.gte(targetVersion as string, range[1]);
+  if (requiresFullResource) {
+    if (platform === 'desktop' && fullResource) {
+      return fullResource;
+    }
+    // On Touch, never fall back to an incremental resource archive when the release's
+    // fullResourceRange requires a full resource migration.
+    if (getDeviceType(features) === EDeviceType.Touch) {
+      return undefined;
+    }
   }
   return resource;
 };

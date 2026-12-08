@@ -4,6 +4,7 @@ import FirmwareUpdateV2, {
   extractTouchFirmwareVersionFromBinary,
 } from '../../src/api/FirmwareUpdateV2';
 import DeviceUpdateBootloader from '../../src/api/device/DeviceUpdateBootloader';
+import { buildFirmwareUpdatePlan } from '../../src/api/firmware/FirmwareUpdatePlan';
 import * as getBinaryModule from '../../src/api/firmware/getBinary';
 import * as uploadFirmwareModule from '../../src/api/firmware/uploadFirmware';
 import { DataManager } from '../../src/data-manager';
@@ -26,6 +27,17 @@ const buildTouchSignedBinary = (major: number, minor: number, patch: number): Ar
   bytes[vendorHeaderLen + 24] = major;
   bytes[vendorHeaderLen + 25] = minor;
   bytes[vendorHeaderLen + 26] = patch;
+  return bytes.buffer;
+};
+
+const buildTouchBootloaderBinary = (headerLen = 32, codeLen = 64): ArrayBuffer => {
+  const bytes = new Uint8Array(headerLen + codeLen);
+  // 'OKTB'
+  bytes.set([0x4f, 0x4b, 0x54, 0x42], 0);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(4, headerLen, true);
+  view.setUint32(8, 0, true);
+  view.setUint32(12, codeLen, true);
   return bytes.buffer;
 };
 
@@ -259,18 +271,32 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
       expect(uploadSpy).not.toHaveBeenCalled();
       expect(updateBootloaderSpy).not.toHaveBeenCalled();
 
-      // Touch 4.1.0 normal mode with isUpdateBootloader + forcedUpdateRes refreshes UI resources
-      // and delegates the bootloader update to DeviceUpdateBootloader.updateTouchBootloader.
+      // Touch 4.1.0 normal mode with isUpdateBootloader + forcedUpdateRes validates the
+      // bootloader image before refreshing UI resources, delegates to updateTouchBootloader,
+      // and returns a PROTO.Success payload.
       const touch410 = {
         deviceType: EDeviceType.Touch,
         onekey_version: '4.1.0',
       } as Features;
+      (DataManager.deviceMap.touch as any)['firmware-v8'][0].bootloaderResource =
+        'https://example.com/touch-bootloader-2.5.0.bin';
+      const validBootloaderBinary = buildTouchBootloaderBinary();
+      const callOrder: string[] = [];
       const getSysResourceBinarySpy = jest
         .spyOn(getBinaryModule, 'getSysResourceBinary')
-        .mockResolvedValue({ binary: new ArrayBuffer(16) } as any);
+        .mockImplementation((url: string) => {
+          callOrder.push(`download:${url}`);
+          if (url.endsWith('.bin')) {
+            return Promise.resolve({ binary: validBootloaderBinary } as any);
+          }
+          return Promise.resolve({ binary: new ArrayBuffer(16) } as any);
+        });
       const updateResourcesSpy = jest
         .spyOn(uploadFirmwareModule, 'updateResources')
-        .mockResolvedValue(true as any);
+        .mockImplementation(() => {
+          callOrder.push('updateResources');
+          return Promise.resolve(true as any);
+        });
 
       const touch410Method = createMethod({
         features: touch410,
@@ -286,13 +312,45 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
       (touch410Method as any).device.getCommands = () => ({ typedCall: jest.fn() });
       (touch410Method as any).postMessage = jest.fn();
 
-      await expect(touch410Method.run()).resolves.toBe(true);
-      expect(getSysResourceBinarySpy).toHaveBeenCalledWith(
-        'https://example.com/res-4.0.0-4.12.0.zip'
-      );
+      await expect(touch410Method.run()).resolves.toEqual({ message: 'Bootloader updated' });
+      expect(callOrder).toEqual([
+        'download:https://example.com/touch-bootloader-2.5.0.bin',
+        'download:https://example.com/res-4.0.0-4.12.0.zip',
+        'updateResources',
+      ]);
       expect(updateResourcesSpy).toHaveBeenCalledTimes(1);
       expect(updateBootloaderSpy).toHaveBeenCalledTimes(1);
+      expect(updateBootloaderSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          binary: validBootloaderBinary,
+        })
+      );
       expect(uploadSpy).not.toHaveBeenCalled();
+
+      // A rejected bootloader image must NOT rewrite device UI resources first.
+      updateResourcesSpy.mockClear();
+      updateBootloaderSpy.mockClear();
+      const invalidBootloaderMethod = createMethod({
+        features: touch410,
+        currentVersion: '4.1.0',
+        payload: {
+          platform: 'web',
+          isUpdateBootloader: true,
+          forcedUpdateRes: true,
+          binary: new Uint8Array(8).buffer,
+        },
+      });
+      (invalidBootloaderMethod as any).device.isProtocolV2 = () => false;
+      (invalidBootloaderMethod as any).device.getCurrentFirmwareType = () =>
+        EFirmwareType.Universal;
+      (invalidBootloaderMethod as any).device.getCommands = () => ({ typedCall: jest.fn() });
+      (invalidBootloaderMethod as any).postMessage = jest.fn();
+
+      await expect(invalidBootloaderMethod.run()).rejects.toMatchObject({
+        errorCode: HardwareErrorCode.CheckDownloadFileError,
+      });
+      expect(updateResourcesSpy).not.toHaveBeenCalled();
+      expect(updateBootloaderSpy).not.toHaveBeenCalled();
 
       getSysResourceBinarySpy.mockRestore();
       updateResourcesSpy.mockRestore();
@@ -352,7 +410,7 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
       legacyDesktopMethod.checkVersionForCopyTouchResource(touch340, EFirmwareType.Universal)
     ).toThrow(expect.objectContaining({ errorCode: HardwareErrorCode.UseDesktopToUpdateFirmware }));
 
-    // Desktop prepared plan with resource target in application mode is allowed.
+    // Desktop prepared plan with full resource target in application mode is allowed.
     const preparedDesktopMethod = createMethod({
       features: touch340,
       currentVersion: '3.4.0',
@@ -361,6 +419,64 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
     (preparedDesktopMethod as any).params.preparedPlan = {
       targetsToUpdate: ['resource', 'firmware'],
     };
+    expect(() =>
+      preparedDesktopMethod.checkVersionForCopyTouchResource(touch340, EFirmwareType.Universal)
+    ).not.toThrow();
+
+    // Desktop prepared plan must be rejected when the release omits fullResource
+    // (planner must also refuse to fall back to the incremental resource ZIP).
+    const originalFullResource = (DataManager.deviceMap.touch as any)['firmware-v8'][0]
+      .fullResource;
+    (DataManager.deviceMap.touch as any)['firmware-v8'][0].fullResource = undefined;
+    expect(() =>
+      preparedDesktopMethod.checkVersionForCopyTouchResource(touch340, EFirmwareType.Universal)
+    ).toThrow(expect.objectContaining({ errorCode: HardwareErrorCode.UseDesktopToUpdateFirmware }));
+
+    const planWithoutFullResource = buildFirmwareUpdatePlan({
+      features: {
+        ...touch340,
+        device_id: 'TOUCH-ID-1',
+        onekey_serial_no: 'T123456789',
+      } as Features,
+      firmwareType: EFirmwareType.Universal,
+      platform: 'desktop',
+      firmware: {
+        status: 'outdated',
+        release: {
+          url: 'https://example.com/touch-4.12.0.bin',
+          version: [4, 12, 0],
+          resource: 'https://example.com/res-4.0.0-4.12.0.zip',
+          fullResourceRange: ['3.5.0', '4.0.0'],
+        },
+      },
+      ble: { status: 'valid' },
+    });
+    expect(planWithoutFullResource.targetsToUpdate).not.toContain('resource');
+    (DataManager.deviceMap.touch as any)['firmware-v8'][0].fullResource = originalFullResource;
+
+    // Desktop prepared plan with a resource artifact that does not match fullResourceFingerprint
+    // (e.g., an incremental ZIP) must also be rejected.
+    (DataManager.deviceMap.touch as any)['firmware-v8'][0].fullResourceFingerprint =
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    (preparedDesktopMethod as any).params.preparedPlan = {
+      targetsToUpdate: ['resource', 'firmware'],
+      artifacts: [
+        {
+          target: 'resource',
+          artifact: {
+            artifactRef: 'ref-incremental',
+            size: 1024,
+            sha256: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+          },
+        },
+      ],
+    };
+    expect(() =>
+      preparedDesktopMethod.checkVersionForCopyTouchResource(touch340, EFirmwareType.Universal)
+    ).toThrow(expect.objectContaining({ errorCode: HardwareErrorCode.UseDesktopToUpdateFirmware }));
+
+    (preparedDesktopMethod as any).params.preparedPlan.artifacts[0].artifact.sha256 =
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     expect(() =>
       preparedDesktopMethod.checkVersionForCopyTouchResource(touch340, EFirmwareType.Universal)
     ).not.toThrow();

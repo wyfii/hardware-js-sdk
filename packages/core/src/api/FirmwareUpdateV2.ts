@@ -37,6 +37,7 @@ import {
   validateFirmwareUpdatePreparedPlan,
 } from './firmware/FirmwareUpdatePreparedPlan';
 import DeviceUpdateBootloader from './device/DeviceUpdateBootloader';
+import { checkBootloaderSourceLength } from './firmware/updateBootloader';
 
 import type { Features, IFirmwareReleaseInfo, KnownDevice } from '../types';
 import type { FirmwareBinary } from './firmware/getBinary';
@@ -638,10 +639,23 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
     // Only allow a Touch migration write when compatible resources are already
     // established (checked above) or this execution will apply a verified
     // prepared full resource archive in application mode before rebooting.
+    const preparedResourceArtifact = this.params.preparedPlan?.artifacts?.find(
+      artifact => artifact.target === 'resource'
+    );
+    const hasMatchingFullResourceArtifact =
+      Boolean(releaseInfo.fullResource) &&
+      (this.params.preparedPlan?.targetsToUpdate.includes('resource') ?? false) &&
+      (!releaseInfo.fullResourceFingerprint ||
+        (Boolean(preparedResourceArtifact) &&
+          preparedResourceArtifact?.artifact.sha256.toLowerCase() ===
+            releaseInfo.fullResourceFingerprint.toLowerCase())) &&
+      (releaseInfo.fullResourceExpectedSize === undefined ||
+        (Boolean(preparedResourceArtifact) &&
+          preparedResourceArtifact?.artifact.size === releaseInfo.fullResourceExpectedSize));
     const canApplyVerifiedFullResource =
       !this.device.isBootloader() &&
       this.payload.platform === 'desktop' &&
-      (this.params.preparedPlan?.targetsToUpdate.includes('resource') ?? false) &&
+      hasMatchingFullResourceArtifact &&
       this.isSupportResourceUpdate(this.params.updateType);
 
     if (!canApplyVerifiedFullResource) {
@@ -816,6 +830,26 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
         bootloaderUpdater.connectId = this.connectId;
         bootloaderUpdater.assertTouchNormalModeBootloaderUpdateSupported(device, features);
 
+        // Prepare and validate the bootloader image before mutating UI resources so a
+        // failed download or invalid image never leaves device resources rewritten.
+        const hasExplicitBootloaderInput =
+          params.binary !== undefined ||
+          params.artifact !== undefined ||
+          (params.version && params.version.length > 0);
+        let bootloaderSource: FirmwareByteSource | undefined;
+        let bootloaderBinary: ArrayBuffer | undefined;
+        if (hasExplicitBootloaderInput) {
+          bootloaderSource = await acquireFirmwareSource();
+          if (!(await checkBootloaderSourceLength(bootloaderSource))) {
+            throw ERRORS.TypedError(HardwareErrorCode.CheckDownloadFileError);
+          }
+        } else {
+          bootloaderBinary = await bootloaderUpdater.prepareTouchDefaultBootloaderBinary({
+            features,
+            firmwareType,
+          });
+        }
+
         if (
           params.forcedUpdateRes &&
           !device.isBootloader() &&
@@ -825,23 +859,20 @@ export default class FirmwareUpdateV2 extends BaseMethod<Params> {
           await this.applyLegacyUiResourceUpdate(features, firmwareType);
         }
 
-        const hasExplicitBootloaderInput =
-          params.binary !== undefined ||
-          params.artifact !== undefined ||
-          (params.version && params.version.length > 0);
-        const bootloaderSource = hasExplicitBootloaderInput
-          ? await acquireFirmwareSource()
-          : undefined;
         const response = await bootloaderUpdater.updateTouchBootloader({
           device,
           features,
           firmwareType,
           source: bootloaderSource,
+          binary: bootloaderBinary,
         });
+        if (!response) {
+          throw ERRORS.TypedError(HardwareErrorCode.RuntimeError, 'update bootloader error');
+        }
         if (this.connectId) {
           DevicePool.clearDeviceCache(this.connectId);
         }
-        return response;
+        return { message: 'Bootloader updated' };
       }
 
       const preparedResourceRequested =
