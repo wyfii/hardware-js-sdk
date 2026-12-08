@@ -438,26 +438,27 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
       preparedDesktopMethod.checkVersionForCopyTouchResource(touch340, EFirmwareType.Universal)
     ).toThrow(expect.objectContaining({ errorCode: HardwareErrorCode.UseDesktopToUpdateFirmware }));
 
-    const planWithoutFullResource = buildFirmwareUpdatePlan({
-      features: {
-        ...touch340,
-        device_id: 'TOUCH-ID-1',
-        onekey_serial_no: 'T123456789',
-      } as Features,
-      firmwareType: EFirmwareType.Universal,
-      platform: 'desktop',
-      firmware: {
-        status: 'outdated',
-        release: {
-          url: 'https://example.com/touch-4.12.0.bin',
-          version: [4, 12, 0],
-          resource: 'https://example.com/res-4.0.0-4.12.0.zip',
-          fullResourceRange: ['3.5.0', '4.0.0'],
+    expect(() =>
+      buildFirmwareUpdatePlan({
+        features: {
+          ...touch340,
+          device_id: 'TOUCH-ID-1',
+          onekey_serial_no: 'T123456789',
+        } as Features,
+        firmwareType: EFirmwareType.Universal,
+        platform: 'desktop',
+        firmware: {
+          status: 'outdated',
+          release: {
+            url: 'https://example.com/touch-4.12.0.bin',
+            version: [4, 12, 0],
+            resource: 'https://example.com/res-4.0.0-4.12.0.zip',
+            fullResourceRange: ['3.5.0', '4.0.0'],
+          },
         },
-      },
-      ble: { status: 'valid' },
-    });
-    expect(planWithoutFullResource.targetsToUpdate).not.toContain('resource');
+        ble: { status: 'valid' },
+      })
+    ).toThrow(expect.objectContaining({ errorCode: HardwareErrorCode.RuntimeError }));
     (DataManager.deviceMap.touch as any)['firmware-v8'][0].fullResource = originalFullResource;
 
     // Desktop prepared plan with a resource artifact that does not match fullResourceFingerprint
@@ -623,8 +624,8 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
       onekey_serial_no: 'T987654321',
     } as Features;
 
-    // Build a desktop prepared plan where fullResource was omitted so the planner
-    // retained the signed 4.12.0 firmware while omitting the resource target.
+    // Build a desktop prepared plan without a resource target (e.g. planned before
+    // fullResourceRange metadata was populated) carrying the signed 4.12.0 firmware.
     const plan = buildFirmwareUpdatePlan({
       features: touch340,
       firmwareType: EFirmwareType.Universal,
@@ -636,8 +637,6 @@ describe('Touch FirmwareUpdateV2 migration guard & resource selection', () => {
           expectedSize: firmwareBytes.byteLength,
           fingerprint: firmwareSha256,
           version: [4, 12, 0],
-          resource: 'https://example.com/res-4.0.0-4.12.0.zip',
-          fullResourceRange: ['3.5.0', '4.0.0'],
         },
       },
       ble: { status: 'valid' },

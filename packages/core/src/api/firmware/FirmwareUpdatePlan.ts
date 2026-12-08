@@ -445,8 +445,12 @@ const selectResourceUrl = ({
       return fullResource;
     }
     // On Touch, never fall back to an incremental resource archive when the release's
-    // fullResourceRange requires a full resource migration.
+    // fullResourceRange requires a full resource migration. Fail desktop planning early
+    // instead of producing an uninstallable plan that FirmwareUpdateV2 will reject.
     if (getDeviceType(features) === EDeviceType.Touch) {
+      if (platform === 'desktop') {
+        return planError('Touch firmware migration requires a full resource archive');
+      }
       return undefined;
     }
   }
